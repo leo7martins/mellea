@@ -43,7 +43,8 @@ class Instruction(Component[str]):
         grounding_context (dict[str, str | Span] | None): Named context
             passages injected into the prompt.
         user_variables (dict[str, str] | None): Jinja2 variable substitutions applied
-            to all string parameters.
+            to the description, prefix, requirement and in-context-learning example
+            strings. Grounding documents are passed through unchanged.
         prefix (str | CBlock | None): A prefix prepended before the model's generation.
         output_prefix (str | CBlock | None): A prefix prepended to the model's output token
             stream (currently unsupported; must be `None`).
@@ -68,11 +69,15 @@ class Instruction(Component[str]):
         audio: list[AudioBlock | AudioUrlBlock] | None = None,
     ):
         """Initialize Instruction, converting all string inputs to CBlocks and applying any Jinja2 variables."""
-        requirements = [] if requirements is None else requirements
-        icl_examples = [] if icl_examples is None else icl_examples
-        grounding_context = dict() if grounding_context is None else grounding_context
+        # Work on copies so the caller's list and dict are never modified.
+        requirements = [] if requirements is None else list(requirements)
+        icl_examples = [] if icl_examples is None else list(icl_examples)
+        grounding_context = (
+            dict() if grounding_context is None else dict(grounding_context)
+        )
 
         # Apply templates. All inputs must be strings if provided.
+        # Grounding documents are data, not templates, so they are never rendered.
         if user_variables is not None:
             if description is not None:
                 assert type(description) is str, (
@@ -123,15 +128,6 @@ class Instruction(Component[str]):
                 icl_examples[i] = Instruction.apply_user_dict_from_jinja(
                     user_variables, ex
                 )
-
-            for key in grounding_context:
-                g = grounding_context[key]
-                assert type(g) is str, (
-                    "documents must be strings when user_variables are provided"
-                )
-                grounding_context[key] = Instruction.apply_user_dict_from_jinja(
-                    user_variables, g
-                )  # type: ignore
 
         self._description = blockify(description) if description is not None else None
         self._requirements: list[Requirement] = [reqify(r) for r in requirements]

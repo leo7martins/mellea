@@ -4,9 +4,11 @@
 """Unit tests for the Instruction component — init, jinja rendering, copy/repair, parts, format."""
 
 import base64
+from copy import deepcopy
 
 import pytest
 
+from mellea.backends.dummy import DummyBackend
 from mellea.core import (
     AudioBlock,
     AudioUrlBlock,
@@ -18,6 +20,8 @@ from mellea.core import (
     TemplateRepresentation,
 )
 from mellea.stdlib.components.instruction import Instruction
+from mellea.stdlib.context import SimpleContext
+from mellea.stdlib.session import MelleaSession
 
 # --- basic init ---
 
@@ -136,11 +140,11 @@ def test_user_variables_applied_to_icl_examples():
     assert str(ins._icl_examples[0]) == "Example: blue"
 
 
-def test_user_variables_applied_to_grounding_context():
+def test_user_variables_not_applied_to_grounding_context():
     ins = Instruction(
         grounding_context={"doc": "See {{ ref }}"}, user_variables={"ref": "section 3"}
     )
-    assert str(ins._grounding_context["doc"]) == "See section 3"
+    assert str(ins._grounding_context["doc"]) == "See {{ ref }}"
 
 
 def test_user_variables_description_must_be_string():
@@ -152,6 +156,90 @@ def test_user_variables_requirement_object_description_rendered():
     r = Requirement(description="must be in {{ lang }}")
     ins = Instruction(requirements=[r], user_variables={"lang": "Spanish"})
     assert ins._requirements[0].description == "must be in Spanish"
+
+
+# --- caller inputs and grounding documents (issue #1882) ---
+
+
+def test_user_variables_do_not_mutate_caller_inputs():
+    grounding_context = {"doc": "See {{ ref }}"}
+    req = Requirement(description="cite {{ ref }}")
+    requirements = ["must be in {{ lang }}", req]
+    icl_examples = ["Example: {{ ex }}"]
+    grounding_before = deepcopy(grounding_context)
+    requirements_before = deepcopy(requirements)
+    icl_before = deepcopy(icl_examples)
+
+    Instruction(
+        description="Task: {{ task }}",
+        requirements=requirements,  # type: ignore[arg-type]
+        icl_examples=icl_examples,  # type: ignore[arg-type]
+        grounding_context=grounding_context,  # type: ignore[arg-type]
+        user_variables={"task": "t", "lang": "French", "ref": "s3", "ex": "blue"},
+    )
+
+    assert grounding_context == grounding_before
+    assert requirements[0] == requirements_before[0]
+    assert requirements[1] is req
+    assert req.description == "cite {{ ref }}"
+    assert icl_examples == icl_before
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "In Handlebars templates, write {{name}} to insert the user's name.",
+        "Handlebars partials are included with {{> partialName}}.",
+        "Jinja conditionals look like {% if x %}yes{% endif %}.",
+        "An unclosed block {% if x %} stays as written.",
+    ],
+)
+def test_grounding_documents_with_template_syntax_pass_through(doc):
+    ins = Instruction(
+        description="Answer: {{ question }}",
+        grounding_context={"doc0": doc},
+        user_variables={"question": "q", "name": "Alice", "x": "1"},
+    )
+    assert str(ins._grounding_context["doc0"]) == doc
+    assert ins.format_for_llm().args["grounding_context"]["doc0"].value == doc
+
+
+def test_cblock_grounding_value_with_user_variables():
+    doc = CBlock("See {{ ref }}")
+    ins = Instruction(
+        description="Task: {{ task }}",
+        grounding_context={"doc": doc},
+        user_variables={"task": "summarise", "ref": "section 3"},
+    )
+    assert ins._grounding_context["doc"] is doc
+    assert str(ins._description) == "Task: summarise"
+
+
+def test_user_variables_still_rendered_in_description_and_requirements():
+    ins = Instruction(
+        description="Task: {{ task }}",
+        requirements=["must be in {{ lang }}"],
+        grounding_context={"doc": "{{ task }}"},
+        user_variables={"task": "translate", "lang": "French"},
+    )
+    assert str(ins._description) == "Task: translate"
+    assert ins._requirements[0].description == "must be in French"
+    assert str(ins._grounding_context["doc"]) == "{{ task }}"
+
+
+async def test_session_instruct_leaves_caller_grounding_context_unchanged():
+    grounding_context = {
+        "doc0": "In Handlebars templates, write {{name}} to insert the user's name."
+    }
+    before = deepcopy(grounding_context)
+    m = MelleaSession(DummyBackend(None), SimpleContext())
+    await m.ainstruct(
+        "Using the documents, answer: {{question}}",
+        user_variables={"question": "How do I insert the user's name?"},
+        grounding_context=grounding_context,  # type: ignore[arg-type]
+        strategy=None,
+    )
+    assert grounding_context == before
 
 
 # --- parts() ---
