@@ -84,12 +84,12 @@ async def react(
     #     "ReACT expects a fresh context."
     # )
 
+    tools = tools or []
     mo_tools: list[AbstractMelleaTool] | None = (
         model_options.get(ModelOption.TOOLS, None)
         if model_options is not None
         else None
     )
-    tools = list(tools or [])
     if mo_tools is not None:
         tools.extend(mo_tools)
 
